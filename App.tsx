@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, SafeAreaView, TouchableOpacity, Platform, StatusBar, ActivityIndicator } from 'react-native';
+import { StyleSheet, Text, View, SafeAreaView, TouchableOpacity, Platform, StatusBar, ActivityIndicator, Alert } from 'react-native';
 import { LayoutGrid, Timer, Calendar, UserCircle } from 'lucide-react-native';
 import MatrixScreen from './src/screens/MatrixScreen';
 import TimerScreen from './src/screens/TimerScreen';
@@ -10,6 +10,10 @@ import { initDatabase, Task } from './src/services/database';
 import * as Notifications from 'expo-notifications';
 import * as Haptics from 'expo-haptics';
 import * as SecureStore from 'expo-secure-store';
+import * as AuthSession from 'expo-auth-session';
+import * as WebBrowser from 'expo-web-browser';
+
+WebBrowser.maybeCompleteAuthSession();
 
 // Configure notifications handler to show alerts even when app is in foreground
 Notifications.setNotificationHandler({
@@ -24,6 +28,16 @@ Notifications.setNotificationHandler({
 type AppTab = 'matrix' | 'timer' | 'calendar' | 'profile';
 type OnboardingStep = 'signin' | 'calendar' | 'app';
 
+const googleDiscovery = {
+  authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+  tokenEndpoint: 'https://oauth2.googleapis.com/token',
+  revocationEndpoint: 'https://oauth2.googleapis.com/revoke',
+};
+
+const googleClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? '';
+const googleRedirectScheme = process.env.EXPO_PUBLIC_GOOGLE_REDIRECT_SCHEME ?? 'priorityfocus';
+const googleRedirectPath = process.env.EXPO_PUBLIC_GOOGLE_REDIRECT_PATH ?? 'oauth2redirect';
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('matrix');
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('signin');
@@ -33,6 +47,25 @@ export default function App() {
   const [calendarConnected, setCalendarConnected] = useState<boolean>(false);
   const [activeTask, setActiveTask] = useState<Task | null>(null);
   const [dbReady, setDbReady] = useState<boolean>(false);
+  const redirectUri = AuthSession.makeRedirectUri({
+    scheme: googleRedirectScheme,
+    path: googleRedirectPath,
+  });
+
+  const [googleRequest, googleResponse, promptGoogleSignIn] = AuthSession.useAuthRequest(
+    {
+      clientId: googleClientId,
+      redirectUri,
+      responseType: AuthSession.ResponseType.Token,
+      scopes: [
+        'openid',
+        'email',
+        'profile',
+        'https://www.googleapis.com/auth/calendar.events',
+      ],
+    },
+    googleDiscovery
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -85,24 +118,92 @@ export default function App() {
     }
   }, [authReady, dbReady, onboardingStep]);
 
+  useEffect(() => {
+    const finishGoogleSignIn = async () => {
+      if (!googleResponse) {
+        return;
+      }
+
+      setIsSigningIn(false);
+
+      if (googleResponse.type === 'success') {
+        const accessToken = googleResponse.params.access_token;
+
+        if (!accessToken) {
+          Alert.alert('Google Sign-In', 'Google did not return an access token. Please try again.');
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+          return;
+        }
+
+        try {
+          const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          });
+
+          if (!profileResponse.ok) {
+            throw new Error('Could not load Google profile.');
+          }
+
+          const profile = await profileResponse.json();
+          const email = typeof profile.email === 'string' ? profile.email : 'you@gmail.com';
+
+          await Promise.all([
+            SecureStore.setItemAsync('crux.userEmail', email),
+            SecureStore.setItemAsync('crux.googleAccessToken', accessToken),
+          ]);
+
+          setUserEmail(email);
+          setOnboardingStep('calendar');
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        } catch (e) {
+          console.log('Google profile fetch failed:', e);
+          Alert.alert('Google Sign-In', 'Sign-in worked, but loading your Google profile failed.');
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        }
+      } else if (googleResponse.type === 'cancel' || googleResponse.type === 'dismiss') {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      } else if (googleResponse.type === 'error') {
+        const message = googleResponse.error?.message ?? 'Google sign-in failed.';
+        Alert.alert('Google Sign-In', message);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
+    };
+
+    finishGoogleSignIn();
+  }, [googleResponse]);
+
   const handleTabPress = (tabName: AppTab) => {
     setActiveTab(tabName);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
   const handleGoogleSignIn = async () => {
+    if (!googleClientId) {
+      Alert.alert(
+        'Google Sign-In setup missing',
+        'Add EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID to your environment, then restart Expo.'
+      );
+      return;
+    }
+
+    if (!googleRequest) {
+      Alert.alert('Google Sign-In', 'Google sign-in is still preparing. Please try again in a moment.');
+      return;
+    }
+
     setIsSigningIn(true);
     try {
-      const email = 'murugadossp@gmail.com';
-      await SecureStore.setItemAsync('crux.userEmail', email);
-      setUserEmail(email);
-      setOnboardingStep('calendar');
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      const result = await promptGoogleSignIn();
+      if (result.type === 'dismiss' || result.type === 'cancel') {
+        setIsSigningIn(false);
+      }
     } catch (e) {
-      console.log('Google sign-in mock failed:', e);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-    } finally {
+      console.log('Google sign-in failed:', e);
       setIsSigningIn(false);
+      Alert.alert('Google Sign-In', 'Could not open Google sign-in.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     }
   };
 
@@ -128,6 +229,7 @@ export default function App() {
         SecureStore.deleteItemAsync('crux.userEmail'),
         SecureStore.deleteItemAsync('crux.onboarded'),
         SecureStore.deleteItemAsync('crux.calendarConnected'),
+        SecureStore.deleteItemAsync('crux.googleAccessToken'),
       ]);
     } catch (e) {
       console.log('Sign out cleanup failed:', e);
