@@ -1,13 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, View, SafeAreaView, TouchableOpacity, Platform, StatusBar, ActivityIndicator } from 'react-native';
-import { LayoutGrid, Timer, Calendar, Sliders } from 'lucide-react-native';
+import { LayoutGrid, Timer, Calendar, UserCircle } from 'lucide-react-native';
 import MatrixScreen from './src/screens/MatrixScreen';
 import TimerScreen from './src/screens/TimerScreen';
 import CalendarScreen from './src/screens/CalendarScreen';
-import SettingsScreen from './src/screens/SettingsScreen';
+import OnboardingScreen from './src/screens/OnboardingScreen';
+import ProfileScreen from './src/screens/ProfileScreen';
 import { initDatabase, Task } from './src/services/database';
 import * as Notifications from 'expo-notifications';
 import * as Haptics from 'expo-haptics';
+import * as SecureStore from 'expo-secure-store';
 
 // Configure notifications handler to show alerts even when app is in foreground
 Notifications.setNotificationHandler({
@@ -19,13 +21,61 @@ Notifications.setNotificationHandler({
   }),
 });
 
+type AppTab = 'matrix' | 'timer' | 'calendar' | 'profile';
+type OnboardingStep = 'signin' | 'calendar' | 'app';
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'matrix' | 'timer' | 'calendar' | 'settings'>('matrix');
+  const [activeTab, setActiveTab] = useState<AppTab>('matrix');
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('signin');
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
+  const [userEmail, setUserEmail] = useState<string>('');
+  const [calendarConnected, setCalendarConnected] = useState<boolean>(false);
   const [activeTask, setActiveTask] = useState<Task | null>(null);
   const [dbReady, setDbReady] = useState<boolean>(false);
 
-  // Initialize SQLite database on load
   useEffect(() => {
+    let isMounted = true;
+
+    const loadOnboardingState = async () => {
+      try {
+        const [storedEmail, storedOnboarded, storedCalendar] = await Promise.all([
+          SecureStore.getItemAsync('crux.userEmail'),
+          SecureStore.getItemAsync('crux.onboarded'),
+          SecureStore.getItemAsync('crux.calendarConnected'),
+        ]);
+
+        if (!isMounted) {
+          return;
+        }
+
+        if (storedEmail) {
+          setUserEmail(storedEmail);
+        }
+        setCalendarConnected(storedCalendar === 'true');
+        setOnboardingStep(storedOnboarded === 'true' ? 'app' : 'signin');
+      } catch (e) {
+        console.log('Onboarding state load failed:', e);
+      } finally {
+        if (isMounted) {
+          setAuthReady(true);
+        }
+      }
+    };
+
+    loadOnboardingState();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Initialize SQLite database only after the sign-in gate has unlocked the app.
+  useEffect(() => {
+    if (!authReady || onboardingStep !== 'app' || dbReady) {
+      return;
+    }
+
     try {
       initDatabase();
       console.log('Local SQLite Database initialized successfully.');
@@ -33,11 +83,63 @@ export default function App() {
     } catch (e) {
       console.log('Database initialization failed:', e);
     }
-  }, []);
+  }, [authReady, dbReady, onboardingStep]);
 
-  const handleTabPress = (tabName: 'matrix' | 'timer' | 'calendar' | 'settings') => {
+  const handleTabPress = (tabName: AppTab) => {
     setActiveTab(tabName);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    try {
+      const email = 'murugadossp@gmail.com';
+      await SecureStore.setItemAsync('crux.userEmail', email);
+      setUserEmail(email);
+      setOnboardingStep('calendar');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (e) {
+      console.log('Google sign-in mock failed:', e);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const completeOnboarding = async (didConnectCalendar: boolean) => {
+    try {
+      await Promise.all([
+        SecureStore.setItemAsync('crux.onboarded', 'true'),
+        SecureStore.setItemAsync('crux.calendarConnected', didConnectCalendar ? 'true' : 'false'),
+      ]);
+      setCalendarConnected(didConnectCalendar);
+      setOnboardingStep('app');
+      setActiveTab('matrix');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (e) {
+      console.log('Onboarding completion failed:', e);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await Promise.all([
+        SecureStore.deleteItemAsync('crux.userEmail'),
+        SecureStore.deleteItemAsync('crux.onboarded'),
+        SecureStore.deleteItemAsync('crux.calendarConnected'),
+      ]);
+    } catch (e) {
+      console.log('Sign out cleanup failed:', e);
+    }
+
+    setUserEmail('');
+    setCalendarConnected(false);
+    setActiveTask(null);
+    setActiveTab('matrix');
+    setDbReady(false);
+    setOnboardingStep('signin');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   };
 
   const handleStartFocus = (task: Task) => {
@@ -63,12 +165,42 @@ export default function App() {
         );
       case 'calendar':
         return <CalendarScreen />;
-      case 'settings':
-        return <SettingsScreen />;
+      case 'profile':
+        return (
+          <ProfileScreen
+            userEmail={userEmail}
+            calendarConnected={calendarConnected}
+            onSignOut={handleSignOut}
+          />
+        );
       default:
         return <MatrixScreen onStartFocus={handleStartFocus} />;
     }
   };
+
+  if (!authReady) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#BD93F9" />
+        <Text style={styles.loadingText}>Preparing Crux...</Text>
+      </View>
+    );
+  }
+
+  if (onboardingStep !== 'app') {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar barStyle="light-content" backgroundColor="#0B0C10" />
+        <OnboardingScreen
+          step={onboardingStep}
+          isLoading={isSigningIn}
+          onGoogleSignIn={handleGoogleSignIn}
+          onConnectCalendar={() => completeOnboarding(true)}
+          onSkipCalendar={() => completeOnboarding(false)}
+        />
+      </SafeAreaView>
+    );
+  }
 
   if (!dbReady) {
     return (
@@ -85,7 +217,7 @@ export default function App() {
       
       {/* Premium Top Navigation Bar */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>PriorityFocus</Text>
+        <Text style={styles.headerTitle}>Crux</Text>
         <View style={styles.glowDot} />
       </View>
 
@@ -131,12 +263,12 @@ export default function App() {
 
         <TouchableOpacity 
           style={styles.tabItem} 
-          onPress={() => handleTabPress('settings')}
+          onPress={() => handleTabPress('profile')}
           activeOpacity={0.7}
         >
-          <Sliders size={22} color={activeTab === 'settings' ? '#BD93F9' : '#5a626d'} />
-          <Text style={[styles.tabText, activeTab === 'settings' ? styles.tabTextActive : styles.tabTextInactive]}>
-            Settings
+          <UserCircle size={22} color={activeTab === 'profile' ? '#BD93F9' : '#5a626d'} />
+          <Text style={[styles.tabText, activeTab === 'profile' ? styles.tabTextActive : styles.tabTextInactive]}>
+            Profile
           </Text>
         </TouchableOpacity>
       </View>
