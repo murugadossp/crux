@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, SafeAreaView, TouchableOpacity, Platform, StatusBar, ActivityIndicator, Alert } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, Platform, StatusBar, ActivityIndicator, Alert } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LayoutGrid, Timer, Calendar, UserCircle } from 'lucide-react-native';
 import MatrixScreen from './src/screens/MatrixScreen';
 import TimerScreen from './src/screens/TimerScreen';
