@@ -2,7 +2,10 @@
   "expo": {
     "name": "personal_ai",
     "slug": "personal_ai",
-    "scheme": "priorityfocus",
+    "scheme": [
+      "priorityfocus",
+      "com.googleusercontent.apps.973680954914-vtvnpngb3dc2a5qgvrfsr2uu3ltbhek8"
+    ],
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
