@@ -52,7 +52,7 @@ export default function App() {
     {
       clientId: googleClientId,
       redirectUri: googleRedirectUri,
-      responseType: AuthSession.ResponseType.Token,
+      responseType: AuthSession.ResponseType.Code,
       scopes: [
         'openid',
         'email',
@@ -123,15 +123,35 @@ export default function App() {
       setIsSigningIn(false);
 
       if (googleResponse.type === 'success') {
-        const accessToken = googleResponse.params.access_token;
+        const code = googleResponse.params.code;
+        const codeVerifier = googleRequest?.codeVerifier;
 
-        if (!accessToken) {
-          Alert.alert('Google Sign-In', 'Google did not return an access token. Please try again.');
+        if (!code || !codeVerifier) {
+          Alert.alert('Google Sign-In', 'Google did not return the sign-in code. Please try again.');
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
           return;
         }
 
         try {
+          const tokenResponse = await AuthSession.exchangeCodeAsync(
+            {
+              clientId: googleClientId,
+              code,
+              redirectUri: googleRedirectUri,
+              scopes: [
+                'openid',
+                'email',
+                'profile',
+                'https://www.googleapis.com/auth/calendar.events',
+              ],
+              extraParams: {
+                code_verifier: codeVerifier,
+              },
+            },
+            googleDiscovery
+          );
+          const accessToken = tokenResponse.accessToken;
+
           const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
             headers: {
               Authorization: `Bearer ${accessToken}`,
@@ -148,6 +168,9 @@ export default function App() {
           await Promise.all([
             SecureStore.setItemAsync('crux.userEmail', email),
             SecureStore.setItemAsync('crux.googleAccessToken', accessToken),
+            tokenResponse.refreshToken
+              ? SecureStore.setItemAsync('crux.googleRefreshToken', tokenResponse.refreshToken)
+              : Promise.resolve(),
           ]);
 
           setUserEmail(email);
@@ -226,6 +249,7 @@ export default function App() {
         SecureStore.deleteItemAsync('crux.onboarded'),
         SecureStore.deleteItemAsync('crux.calendarConnected'),
         SecureStore.deleteItemAsync('crux.googleAccessToken'),
+        SecureStore.deleteItemAsync('crux.googleRefreshToken'),
       ]);
     } catch (e) {
       console.log('Sign out cleanup failed:', e);
