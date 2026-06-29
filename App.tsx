@@ -37,6 +37,7 @@ const googleDiscovery = {
 const googleClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? '';
 const googleRedirectScheme = process.env.EXPO_PUBLIC_GOOGLE_REDIRECT_SCHEME ?? 'priorityfocus';
 const googleRedirectPath = process.env.EXPO_PUBLIC_GOOGLE_REDIRECT_PATH ?? 'oauth2redirect';
+const googleRedirectUri = `${googleRedirectScheme}:/${googleRedirectPath}`;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('matrix');
@@ -47,15 +48,10 @@ export default function App() {
   const [calendarConnected, setCalendarConnected] = useState<boolean>(false);
   const [activeTask, setActiveTask] = useState<Task | null>(null);
   const [dbReady, setDbReady] = useState<boolean>(false);
-  const redirectUri = AuthSession.makeRedirectUri({
-    scheme: googleRedirectScheme,
-    path: googleRedirectPath,
-  });
-
   const [googleRequest, googleResponse, promptGoogleSignIn] = AuthSession.useAuthRequest(
     {
       clientId: googleClientId,
-      redirectUri,
+      redirectUri: googleRedirectUri,
       responseType: AuthSession.ResponseType.Token,
       scopes: [
         'openid',
